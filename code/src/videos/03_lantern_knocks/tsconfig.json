@@ -1,0 +1,1 @@
+{"extends": "../../../tsconfig.json", "compilerOptions": {"resolveJsonModule": true, "noEmit": true, "paths": {"@story/*": ["./*"]}, "types": ["node"]}, "include": ["./*.ts", "./*.tsx", "../../Root.tsx", "../../index.ts"]}

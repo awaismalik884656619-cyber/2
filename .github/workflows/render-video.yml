@@ -1,0 +1,99 @@
+name: Render YouTube video
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_id:
+        description: "Exact folder name inside code/src/videos (03_lantern_knocks)"
+        required: true
+        type: string
+        default: 03_lantern_knocks
+      light:
+        description: "Lighting preset (start with lite)"
+        required: true
+        type: choice
+        options: [lite, full]
+        default: lite
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-${{ inputs.video_id }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    defaults:
+      run:
+        working-directory: code
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3 python3-pip
+      - name: Install dependencies
+        run: npm install
+      - name: Ensure Remotion browser
+        run: npx remotion browser ensure
+      - name: Validate selected video and voiceover
+        env:
+          VIDEO_ID: ${{ inputs.video_id }}
+        run: |
+          case "$VIDEO_ID" in
+            ""|*[!a-zA-Z0-9_-]*) echo "Invalid video_id"; exit 1 ;;
+          esac
+          test -f "src/videos/$VIDEO_ID/tsconfig.json" || { echo "Missing src/videos/$VIDEO_ID"; exit 1; }
+          test -f "src/videos/$VIDEO_ID/Movie.tsx" || { echo "Missing Movie.tsx (vertical stories only)"; exit 1; }
+          echo "Selected video folder: $VIDEO_ID"
+      - name: Run project quality gates
+        env:
+          VIDEO: ${{ inputs.video_id }}
+        run: npm run gates
+      - name: WebGL smoke test (software renderer)
+        env:
+          VIDEO: ${{ inputs.video_id }}
+          REMOTION_LOOK: ${{ inputs.light }}
+        run: |
+          mkdir -p out
+          npx remotion still src/index.ts Video out/webgl-smoke.png --frame=0 --gl=swangle
+          test -s out/webgl-smoke.png
+
+      - name: Render MP4
+        env:
+          VIDEO: ${{ inputs.video_id }}
+          REMOTION_LOOK: ${{ inputs.light }}
+        run: |
+          mkdir -p out
+          npx remotion render src/index.ts Video "out/${VIDEO}_${REMOTION_LOOK}_2160x3840.mp4" \
+            --codec=h264 --video-bitrate=28M --concurrency=1 --gl=swangle
+      - name: Verify MP4
+        env:
+          VIDEO: ${{ inputs.video_id }}
+          REMOTION_LOOK: ${{ inputs.light }}
+        run: |
+          FILE="out/${VIDEO}_${REMOTION_LOOK}_2160x3840.mp4"
+          test -s "$FILE"
+          ffprobe -v error -show_entries format=duration -show_entries stream=codec_name,width,height,r_frame_rate \
+            -of default=noprint_wrappers=1 "$FILE"
+          WIDTH="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$FILE")"
+          HEIGHT="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$FILE")"
+          FPS="$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$FILE")"
+          test "$WIDTH" = "2160" || { echo "Expected 2160 width, got $WIDTH"; exit 1; }
+          test "$HEIGHT" = "3840" || { echo "Expected 3840 height, got $HEIGHT"; exit 1; }
+          test "$FPS" = "30/1" || { echo "Expected 30 fps, got $FPS"; exit 1; }
+      - name: Upload MP4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.video_id }}-${{ inputs.light }}-mp4
+          path: code/out/*.mp4
+          if-no-files-found: error
+          retention-days: 7
